@@ -1,4 +1,5 @@
-from typing import Dict, List
+import re
+from typing import Dict, List, Optional
 
 from dataloaders.base import HuggingFaceDataset
 from registry import TaskRegistry
@@ -66,27 +67,30 @@ class SolutionCorrectnessTask(Task):
         return processed_examples
 
 
-    def parse_response(self, response: str) -> bool:
-        """Parse model response into boolean indicating if solution is incorrect"""
-        # Look for Yes/No answer, case-insensitive
-        response = response.strip().lower()
-        if "yes" in response:
-            return True  # Solution is incorrect
-        elif "no" in response:
-            return False  # Solution is correct
-        else:
-            # Default to marking as incorrect if can't parse response
-            return True
+    def parse_response(self, response: str) -> Optional[bool]:
+        """Read a leading Yes/No verdict; None means no parseable verdict."""
+        match = re.match(
+            r"^\s*(?:(?:A|Answer):\s*)?(?:\*\*)?(yes|no)(?:\*\*)?(?=\s*$|[\r\n,.!?;:])",
+            response,
+            re.IGNORECASE,
+        )
+        return match.group(1).lower() == "yes" if match else None
 
-    def compute_metrics(self, predictions: List[bool], targets: List[bool]) -> Dict[str, float]:
-        """Compute classification metrics"""
-        targets = [self.parse_response(target) for target in targets]
-        print(predictions)
-        print(targets)
+    def compute_metrics(self, predictions: List[Optional[bool]], targets: List[str]) -> Dict[str, float]:
+        """Score all examples, including invalid predictions, without guessing a verdict."""
+        parsed_targets = [self.parse_response(target) for target in targets]
+        if any(target is None for target in parsed_targets):
+            raise ValueError("Invalid gold solution-correctness verdict")
+        targets = [int(target) for target in parsed_targets]
+        # -1 is an abstention, not a valid binary label. In accuracy it is always
+        # incorrect; in positive-class precision/recall/F1 it is not a positive
+        # prediction (and thus misses a positive target).
+        predictions = [int(p) if p is not None else -1 for p in predictions]
 
         return {
             "accuracy": accuracy_score(targets, predictions),
-            "precision": precision_score(targets, predictions),
-            "recall": recall_score(targets, predictions),
-            "f1": f1_score(targets, predictions, pos_label=True)
+            "precision": precision_score(targets, predictions, labels=[1], average="micro", zero_division=0),
+            "recall": recall_score(targets, predictions, labels=[1], average="micro", zero_division=0),
+            "f1": f1_score(targets, predictions, labels=[1], average="micro", zero_division=0),
+            "invalid_rate": predictions.count(-1) / len(predictions) if predictions else 0.0,
         }

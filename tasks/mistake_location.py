@@ -1,4 +1,4 @@
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 import re
 
 from dataloaders.base import HuggingFaceDataset
@@ -65,29 +65,28 @@ class MistakeLocationTask(Task):
 
         return processed_examples
 
-    def parse_response(self, response: str) -> int:
-        """Extract the step number from model response"""
-        # Try to find a number in the response
-        match = re.search(r'\d+', response)
-        if match:
-            return int(match.group())
-        return 0
+    def parse_response(self, response: str) -> Optional[int]:
+        """Extract an explicit step number (0 means no error); None is invalid."""
+        match = re.fullmatch(
+            r"\s*(?:(?:A|Answer):\s*)?(?:Step\s+)?(?:\*\*)?([0-9]+)(?:\*\*)?\.?\s*",
+            response,
+            re.IGNORECASE,
+        )
+        return int(match.group(1)) if match else None
 
-    def compute_metrics(self, predictions: List[int], targets: List[int]) -> Dict[str, float]:
-        """Compute binary classification metrics"""
-        # Convert to binary classification (error vs no error)
-        predictions = [int(p) for p in predictions]
+    def compute_metrics(self, predictions: List[Optional[int]], targets: List[int]) -> Dict[str, float]:
+        """Score every example; invalid predictions cannot match the no-error class."""
+        predictions = [int(p) if p is not None else -1 for p in predictions]
         targets = [int(t) for t in targets]
-        print(predictions)
-        print(targets)
 
-        # Calculate F1 scores with different averaging methods
-        f1_micro = f1_score(targets, predictions, average='micro')
-        f1_macro = f1_score(targets, predictions, average='macro')
-        f1_weighted = f1_score(targets, predictions, average='weighted')
-
+        # Micro F1 over all labels is exact-step accuracy (including invalid
+        # predictions as errors). Macro F1 averages the actual step labels, not
+        # an artificial, unsupported abstention label. Weighted F1 similarly
+        # weights by the gold support of each valid class.
+        step_labels = sorted(set(targets) | (set(predictions) - {-1}))
         return {
-            "f1_micro": f1_micro,
-            "f1_macro": f1_macro,
-            "f1_weighted": f1_weighted
+            "f1_micro": f1_score(targets, predictions, average="micro", zero_division=0),
+            "f1_macro": f1_score(targets, predictions, labels=step_labels, average="macro", zero_division=0),
+            "f1_weighted": f1_score(targets, predictions, labels=step_labels, average="weighted", zero_division=0),
+            "invalid_rate": predictions.count(-1) / len(predictions) if predictions else 0.0,
         }
