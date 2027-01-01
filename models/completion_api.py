@@ -198,13 +198,18 @@ class CompletionAPI(BaseLLMAPI):
         # A reasoning parser hands back the answer already split from the trace, and
         # sends None instead of a string when the trace consumed the whole generation.
         completion = completion or ""
-        # With the trace split out a missing closing tag no longer signals truncation,
-        # so fall back to what the server reports.
-        if finish_reason == "length" or (not trace_already_split and THINK_CLOSE_TAG not in completion):
+        # Completions prefill <think> in the prompt. Chat can also return a
+        # plain answer, or a server may already have separated the trace.
+        has_opener = not self.config.is_chat or completion.lstrip().startswith(THINK_OPEN_TAG)
+        unfinished = not trace_already_split and has_opener and THINK_CLOSE_TAG not in completion
+        if finish_reason == "length" or unfinished:
             print(f"Warning: enable_thinking is set but the response looks truncated "
                   f"(finish_reason={finish_reason}). The model likely ran out of budget while "
                   f"reasoning - consider raising max_tokens.")
-        answer = completion.strip() if trace_already_split else strip_thinking(completion)
+        if unfinished:
+            answer = ""
+        else:
+            answer = completion.strip() if trace_already_split else strip_thinking(completion)
         answer = truncate_at_stop(answer, stop)
         if not answer:
             print("Warning: empty answer left after removing the reasoning trace - this example "
